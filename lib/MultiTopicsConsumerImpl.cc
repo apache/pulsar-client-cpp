@@ -565,7 +565,9 @@ void MultiTopicsConsumerImpl::internalListener(const Consumer& consumer) {
     try {
         Consumer self{get_shared_this_ptr()};
         messageProcessed(m);
-        messageListener_(self, m);
+        if (m.impl_->decodeResult == ResultOk) {
+            messageListener_(self, m);
+        }
     } catch (const std::exception& e) {
         LOG_ERROR("Exception thrown from listener of Partitioned Consumer" << e.what());
     }
@@ -580,10 +582,12 @@ Result MultiTopicsConsumerImpl::receive(Message& msg) {
         LOG_ERROR("Can not receive when a listener has been set");
         return ResultInvalidConfiguration;
     }
-    incomingMessages_.pop(msg);
+    if (!incomingMessages_.pop(msg)) {
+        return ResultInterrupted;
+    }
     messageProcessed(msg);
 
-    return ResultOk;
+    return msg.impl_->decodeResult;
 }
 
 Result MultiTopicsConsumerImpl::receive(Message& msg, int timeout) {
@@ -598,7 +602,7 @@ Result MultiTopicsConsumerImpl::receive(Message& msg, int timeout) {
 
     if (incomingMessages_.pop(msg, std::chrono::milliseconds(timeout))) {
         messageProcessed(msg);
-        return ResultOk;
+        return msg.impl_->decodeResult;
     } else {
         if (state_ != Ready) {
             return ResultAlreadyClosed;
@@ -620,7 +624,7 @@ void MultiTopicsConsumerImpl::receiveAsync(const ReceiveCallback& callback) {
     if (incomingMessages_.pop(msg, std::chrono::milliseconds(0))) {
         lock.unlock();
         messageProcessed(msg);
-        callback(ResultOk, msg);
+        callback(msg.impl_->decodeResult, msg);
     } else {
         pendingReceives_.push(callback);
     }
@@ -650,6 +654,7 @@ void MultiTopicsConsumerImpl::notifyPendingReceivedCallback(Result result, const
                                                             const ReceiveCallback& callback) {
     if (result == ResultOk) {
         unAckedMessageTrackerPtr_->add(msg.getMessageId());
+        result = msg.impl_->decodeResult;
     }
     callback(result, msg);
 }
@@ -1102,16 +1107,22 @@ void MultiTopicsConsumerImpl::notifyBatchPendingReceivedCallback(const BatchRece
     auto messages = std::make_shared<MessagesImpl>(batchReceivePolicy_.getMaxNumMessages(),
                                                    batchReceivePolicy_.getMaxNumBytes());
     Message msg;
-    while (incomingMessages_.popIf(
-        msg, [&messages](const Message& peekMsg) { return messages->canAdd(peekMsg); })) {
+    Result result = ResultOk;
+    while (incomingMessages_.popIf(msg, [&messages](const Message& next) {
+        return messages->canAdd(next) && (messages->size() == 0 || next.impl_->decodeResult == ResultOk);
+    })) {
         messageProcessed(msg);
+        result = msg.impl_->decodeResult;
+        if (result != ResultOk) {
+            break;
+        }
         messages->add(msg);
     }
     auto weakSelf = weak_from_this();
-    listenerExecutor_->postWork([weakSelf, callback, messages]() {
+    listenerExecutor_->postWork([weakSelf, callback, messages, result]() {
         auto self = weakSelf.lock();
         if (self) {
-            callback(ResultOk, messages->getMessageList());
+            callback(result, messages->getMessageList());
         }
     });
 }

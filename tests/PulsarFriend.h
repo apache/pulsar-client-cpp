@@ -237,6 +237,8 @@ class PulsarFriend {
 
     static proto::MessageMetadata& getMessageMetadata(Message& message) { return message.impl_->metadata; }
 
+    static MessageImpl& getMessageImpl(Message& message) { return *message.impl_; }
+
     static std::shared_ptr<MessageIdImpl> getMessageIdImpl(MessageId& msgId) { return msgId.impl_; }
 
     static void setConsumerUnAckMessagesTimeoutMs(const ConsumerConfiguration& consumerConfiguration,

@@ -33,10 +33,11 @@ TEST(KeyValueTest, testEncodeAndDeCode) {
         ASSERT_EQ(content.readableBytes(), 8 + strlen(keyContent) + strlen(valueContent));
 
         // test inline decode
-        KeyValueImpl deCodeKeyValue(content.data(), content.readableBytes(), KeyValueEncodingType::INLINE);
-        const SharedBuffer deCodeContent = deCodeKeyValue.getContent(KeyValueEncodingType::INLINE);
-        ASSERT_EQ(deCodeKeyValue.getKey(), keyContent);
-        ASSERT_EQ(deCodeKeyValue.getValueAsString(), valueContent);
+        auto deCodeKeyValue = KeyValueImpl::decode(content, KeyValueEncodingType::INLINE);
+        ASSERT_TRUE(deCodeKeyValue);
+        const SharedBuffer deCodeContent = deCodeKeyValue->getContent(KeyValueEncodingType::INLINE);
+        ASSERT_EQ(deCodeKeyValue->getKey(), keyContent);
+        ASSERT_EQ(deCodeKeyValue->getValueAsString(), valueContent);
         ASSERT_TRUE(std::string(deCodeContent.data(), deCodeContent.readableBytes()).compare(valueContent) !=
                     0);
     }
@@ -50,10 +51,11 @@ TEST(KeyValueTest, testEncodeAndDeCode) {
         ASSERT_EQ(std::string(content.data(), content.readableBytes()), valueContent);
 
         // test separated decode
-        KeyValueImpl sepDeKeyValue(content.data(), content.readableBytes(), KeyValueEncodingType::SEPARATED);
+        auto sepDeKeyValue = KeyValueImpl::decode(content, KeyValueEncodingType::SEPARATED);
+        ASSERT_TRUE(sepDeKeyValue);
         const SharedBuffer deCodeContent = sepKeyValue.getContent(KeyValueEncodingType::SEPARATED);
-        ASSERT_EQ(sepDeKeyValue.getKey(), "");
-        ASSERT_EQ(sepDeKeyValue.getValueAsString(), valueContent);
+        ASSERT_EQ(sepDeKeyValue->getKey(), "");
+        ASSERT_EQ(sepDeKeyValue->getValueAsString(), valueContent);
         ASSERT_EQ(std::string(deCodeContent.data(), deCodeContent.readableBytes()), valueContent);
     }
 }
@@ -69,10 +71,11 @@ TEST(KeyValueTest, testKeyIsEmpty) {
         ASSERT_EQ(content.readableBytes(), 8 + strlen(keyContent) + strlen(valueContent));
 
         // test inline decode
-        KeyValueImpl deCodeKeyValue(content.data(), content.readableBytes(), KeyValueEncodingType::INLINE);
-        const SharedBuffer deCodeContent = deCodeKeyValue.getContent(KeyValueEncodingType::INLINE);
-        ASSERT_EQ(deCodeKeyValue.getKey(), keyContent);
-        ASSERT_EQ(deCodeKeyValue.getValueAsString(), valueContent);
+        auto deCodeKeyValue = KeyValueImpl::decode(content, KeyValueEncodingType::INLINE);
+        ASSERT_TRUE(deCodeKeyValue);
+        const SharedBuffer deCodeContent = deCodeKeyValue->getContent(KeyValueEncodingType::INLINE);
+        ASSERT_EQ(deCodeKeyValue->getKey(), keyContent);
+        ASSERT_EQ(deCodeKeyValue->getValueAsString(), valueContent);
         ASSERT_TRUE(std::string(deCodeContent.data(), deCodeContent.readableBytes()).compare(valueContent) !=
                     0);
     }
@@ -98,10 +101,11 @@ TEST(KeyValueTest, testValueIsEmpty) {
         ASSERT_EQ(content.readableBytes(), 8 + strlen(keyContent) + strlen(valueContent));
 
         // test inline decode
-        KeyValueImpl deCodeKeyValue(content.data(), content.readableBytes(), KeyValueEncodingType::INLINE);
+        auto deCodeKeyValue = KeyValueImpl::decode(content, KeyValueEncodingType::INLINE);
+        ASSERT_TRUE(deCodeKeyValue);
         const SharedBuffer deCodeContent = keyValue.getContent(KeyValueEncodingType::INLINE);
-        ASSERT_EQ(deCodeKeyValue.getKey(), keyContent);
-        ASSERT_EQ(deCodeKeyValue.getValueAsString(), valueContent);
+        ASSERT_EQ(deCodeKeyValue->getKey(), keyContent);
+        ASSERT_EQ(deCodeKeyValue->getValueAsString(), valueContent);
         ASSERT_NE(std::string(deCodeContent.data(), deCodeContent.readableBytes()), valueContent);
     }
 

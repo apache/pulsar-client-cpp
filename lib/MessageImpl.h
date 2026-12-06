@@ -21,6 +21,7 @@
 
 #include <pulsar/Message.h>
 #include <pulsar/MessageId.h>
+#include <pulsar/Result.h>
 
 #include <optional>
 
@@ -44,6 +45,7 @@ class MessageImpl {
     proto::MessageMetadata metadata;
     SharedBuffer payload;
     std::shared_ptr<KeyValueImpl> keyValuePtr;
+    Result decodeResult{ResultOk};
     MessageId messageId;
     ClientConnection* cnx_;
     std::shared_ptr<std::string> topicName_;
@@ -78,8 +80,8 @@ class MessageImpl {
     bool hasSchemaVersion() const;
     const std::string& getSchemaVersion() const;
     void setSchemaVersion(const std::string& value);
-    void convertKeyValueToPayload(const SchemaInfo& schemaInfo);
-    void convertPayloadToKeyValue(const SchemaInfo& schemaInfo);
+    bool convertKeyValueToPayload(const SchemaInfo& schemaInfo);
+    bool convertPayloadToKeyValue(const SchemaInfo& schemaInfo);
     KeyValueEncodingType getKeyValueEncodingType(const SchemaInfo& schemaInfo);
 
     friend class PulsarWrapper;

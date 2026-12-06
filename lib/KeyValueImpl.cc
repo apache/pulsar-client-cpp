@@ -20,28 +20,51 @@
 
 #include <pulsar/Schema.h>
 
+#include <cstring>
+
 #include "SharedBuffer.h"
 
 using namespace pulsar;
 
 namespace pulsar {
 
-KeyValueImpl::KeyValueImpl(const char *data, int length, KeyValueEncodingType keyValueEncodingType) {
-    if (keyValueEncodingType == KeyValueEncodingType::INLINE) {
-        SharedBuffer buffer = SharedBuffer::wrap(const_cast<char *>(data), length);
-        auto keySize = buffer.readUnsignedInt();
-        if (keySize != INVALID_SIZE) {
-            SharedBuffer keyContent = buffer.slice(0, keySize);
-            key_ = std::string(keyContent.data(), keySize);
-            buffer.consume(keySize);
-        }
-        auto valueSize = buffer.readUnsignedInt();
-        if (valueSize != INVALID_SIZE) {
-            valueBuffer_ = buffer.slice(0, valueSize);
-        }
-    } else {
-        valueBuffer_ = SharedBuffer::wrap(const_cast<char *>(data), length);
+std::shared_ptr<KeyValueImpl> KeyValueImpl::decode(SharedBuffer payload, KeyValueEncodingType encodingType) {
+    auto result = std::make_shared<KeyValueImpl>();
+    if (encodingType != KeyValueEncodingType::INLINE) {
+        result->valueBuffer_ = std::move(payload);
+        return result;
     }
+
+    auto readField = [&payload](SharedBuffer &field) {
+        uint32_t size;
+        if (payload.readableBytes() < sizeof(size)) {
+            return false;
+        }
+        std::memcpy(&size, payload.data(), sizeof(size));
+        payload.consume(sizeof(size));
+        size = ntohl(size);
+        if (size == INVALID_SIZE) {
+            return true;
+        }
+        if (size > payload.readableBytes()) {
+            return false;
+        }
+        field = payload.slice(0, size);
+        payload.consume(size);
+        return true;
+    };
+
+    SharedBuffer key;
+    if (!readField(key)) {
+        return nullptr;
+    }
+    if (key.readable()) {
+        result->key_.assign(key.data(), key.readableBytes());
+    }
+    if (!readField(result->valueBuffer_)) {
+        return nullptr;
+    }
+    return result;
 }
 
 KeyValueImpl::KeyValueImpl(std::string &&key, std::string &&value)
