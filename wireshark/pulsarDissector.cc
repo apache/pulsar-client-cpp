@@ -30,9 +30,9 @@ constexpr int kWiresharkMinorVersion = VERSION_MINOR;
 #include <epan/dissectors/packet-tcp.h>
 #include <epan/packet.h>
 #include <epan/proto.h>
-#include <epan/value_string.h>
 #include <glib.h>
 #include <wsutil/nstime.h>
+#include <wsutil/value_string.h>
 
 #include <map>
 
@@ -168,12 +168,14 @@ static const value_string pulsar_cmd_names[] = {
     {BaseCommand::END_TXN_ON_SUBSCRIPTION_RESPONSE, "EndTxnOnSubscriptionResponse"},
     {BaseCommand::TC_CLIENT_CONNECT_REQUEST, "TcClientConnectRequest"},
     {BaseCommand::TC_CLIENT_CONNECT_RESPONSE, "TcClientConnectResponse"},
+    {0, nullptr},
 };
 
 static const value_string auth_methods_vs[] = {
-    {AuthMethodNone, "None"},     //
-    {AuthMethodYcaV1, "YCAv1"},   //
-    {AuthMethodAthens, "Athens"}  //
+    {AuthMethodNone, "None"},      //
+    {AuthMethodYcaV1, "YCAv1"},    //
+    {AuthMethodAthens, "Athens"},  //
+    {0, nullptr},
 };
 
 static const value_string server_errors_vs[] = {
@@ -203,15 +205,17 @@ static const value_string server_errors_vs[] = {
     {TransactionConflict, "TransactionConflict"},
     {TransactionNotFound, "TransactionNotFound"},
     {ProducerFenced, "ProducerFenced"},
+    {0, nullptr},
 };
 
 static const value_string ack_type_vs[] = {{CommandAck::Individual, "Individual"},
-                                           {CommandAck::Cumulative, "Cumulative"}};
+                                           {CommandAck::Cumulative, "Cumulative"},
+                                           {0, nullptr}};  // Terminator for val_to_str().
 
 static const value_string protocol_version_vs[] = {
     {v0, "v0"},   {v1, "v1"},   {v2, "v2"},   {v3, "v3"},   {v4, "v4"},   {v5, "v5"},   {v6, "v6"},
     {v7, "v7"},   {v8, "v8"},   {v9, "v9"},   {v10, "v10"}, {v11, "v11"}, {v12, "v12"}, {v13, "v13"},
-    {v14, "v14"}, {v15, "v15"}, {v16, "v16"}, {v17, "v17"}, {v18, "v18"}, {v19, "v19"},
+    {v14, "v14"}, {v15, "v15"}, {v16, "v16"}, {v17, "v17"}, {v18, "v18"}, {v19, "v19"}, {0, nullptr},
 };
 
 static const value_string sub_type_names_vs[] = {
@@ -219,15 +223,16 @@ static const value_string sub_type_names_vs[] = {
     {CommandSubscribe::Shared, "Shared"},
     {CommandSubscribe::Failover, "Failover"},
     {CommandSubscribe::Key_Shared, "Key_Shared"},
+    {0, nullptr},
 };
 
 static const value_string compression_type_name_vs[] = {
     {CompressionType::NONE, "NONE"}, {CompressionType::LZ4, "LZ4"},       {CompressionType::ZLIB, "ZLIB"},
-    {CompressionType::ZSTD, "ZSTD"}, {CompressionType::SNAPPY, "SNAPPY"},
+    {CompressionType::ZSTD, "ZSTD"}, {CompressionType::SNAPPY, "SNAPPY"}, {0, nullptr},
 };
 
-static const char* to_str(int value, const value_string* values) {
-    return val_to_str(value, values, "Unknown (%d)");
+static const char* to_str(int value, const value_string* values, wmem_allocator_t* pool) {
+    return val_to_str(pool, value, values, "Unknown (%d)");
 }
 
 struct MessageIdComparator {
@@ -278,7 +283,8 @@ struct ConnectionState {
     std::map<uint64_t, RequestResponseData> requests;
 };
 
-static void dissect_message_metadata(proto_tree* frame_tree, tvbuff_t* tvb, int offset, int maxOffset) {
+static void dissect_message_metadata(proto_tree* frame_tree, tvbuff_t* tvb, int offset, int maxOffset,
+                                     wmem_allocator_t* pool) {
     if (tvb_get_ntohs(tvb, offset) == MAGIC_BROKER_ENTRY_METADATA) {
         offset += 2;
         auto brokerEntryMetadataSize = (int)tvb_get_ntohl(tvb, offset);
@@ -374,7 +380,7 @@ static void dissect_message_metadata(proto_tree* frame_tree, tvbuff_t* tvb, int 
     // Compression
     if (msgMetadata.has_compression()) {
         proto_tree_add_string(md_tree, hf_pulsar_compression_type, tvb, offset, metadataSize,
-                              to_str(msgMetadata.compression(), compression_type_name_vs));
+                              to_str(msgMetadata.compression(), compression_type_name_vs, pool));
     }
 
     if (msgMetadata.has_uncompressed_size()) {
@@ -523,7 +529,7 @@ static int dissect_pulsar_message(tvbuff_t* tvb, packet_info* pinfo, proto_tree*
     int cmdOffset = offset;
     offset += cmdSize;
 
-    col_add_str(pinfo->cinfo, COL_INFO, to_str(command.type(), pulsar_cmd_names));
+    col_add_str(pinfo->cinfo, COL_INFO, to_str(command.type(), pulsar_cmd_names, pinfo->pool));
 
     proto_item* frame_tree = nullptr;
     proto_item* cmd_tree = nullptr;
@@ -532,10 +538,11 @@ static int dissect_pulsar_message(tvbuff_t* tvb, packet_info* pinfo, proto_tree*
         frame_tree = proto_item_add_subtree(ti, ett_pulsar);
         proto_tree_add_item(frame_tree, hf_pulsar_frame_size, tvb, 0, 4, ENC_BIG_ENDIAN);
         proto_tree_add_item(frame_tree, hf_pulsar_cmd_size, tvb, 4, 4, ENC_BIG_ENDIAN);
-        cmd_tree = proto_tree_add_subtree_format(frame_tree, tvb, 8, cmdSize, ett_pulsar, nullptr,
-                                                 "Command %s", to_str(command.type(), pulsar_cmd_names));
+        cmd_tree =
+            proto_tree_add_subtree_format(frame_tree, tvb, 8, cmdSize, ett_pulsar, nullptr, "Command %s",
+                                          to_str(command.type(), pulsar_cmd_names, pinfo->pool));
         proto_tree_add_string(cmd_tree, hf_pulsar_cmd_type, tvb, 8, cmdSize,
-                              to_str(command.type(), pulsar_cmd_names));
+                              to_str(command.type(), pulsar_cmd_names, pinfo->pool));
     }
 
     switch (command.type()) {
@@ -545,9 +552,9 @@ static int dissect_pulsar_message(tvbuff_t* tvb, packet_info* pinfo, proto_tree*
                 proto_tree_add_string(cmd_tree, hf_pulsar_client_version, tvb, cmdOffset, cmdSize,
                                       connect.client_version().c_str());
                 proto_tree_add_string(cmd_tree, hf_pulsar_protocol_version, tvb, cmdOffset, cmdSize,
-                                      to_str(connect.protocol_version(), protocol_version_vs));
+                                      to_str(connect.protocol_version(), protocol_version_vs, pinfo->pool));
                 proto_tree_add_string(cmd_tree, hf_pulsar_auth_method, tvb, cmdOffset, cmdSize,
-                                      to_str(connect.auth_method(), auth_methods_vs));
+                                      to_str(connect.auth_method(), auth_methods_vs, pinfo->pool));
                 if (connect.has_auth_data()) {
                     proto_tree_add_string(cmd_tree, hf_pulsar_auth_data, tvb, cmdOffset, cmdSize,
                                           connect.auth_data().c_str());
@@ -561,7 +568,7 @@ static int dissect_pulsar_message(tvbuff_t* tvb, packet_info* pinfo, proto_tree*
                 proto_tree_add_string(cmd_tree, hf_pulsar_server_version, tvb, cmdOffset, cmdSize,
                                       connected.server_version().c_str());
                 proto_tree_add_string(cmd_tree, hf_pulsar_protocol_version, tvb, cmdOffset, cmdSize,
-                                      to_str(connected.protocol_version(), protocol_version_vs));
+                                      to_str(connected.protocol_version(), protocol_version_vs, pinfo->pool));
             }
             break;
         }
@@ -579,8 +586,9 @@ static int dissect_pulsar_message(tvbuff_t* tvb, packet_info* pinfo, proto_tree*
             consumerData.subType = subscribe.subtype();
 
             col_append_fstr(pinfo->cinfo, COL_INFO, " / %s / %s / %s / %s",
-                            to_str(subscribe.subtype(), sub_type_names_vs), subscribe.topic().c_str(),
-                            subscribe.subscription().c_str(), subscribe.consumer_name().c_str());
+                            to_str(subscribe.subtype(), sub_type_names_vs, pinfo->pool),
+                            subscribe.topic().c_str(), subscribe.subscription().c_str(),
+                            subscribe.consumer_name().c_str());
 
             if (tree) {
                 proto_tree_add_string(cmd_tree, hf_pulsar_topic, tvb, cmdOffset, cmdSize,
@@ -588,7 +596,7 @@ static int dissect_pulsar_message(tvbuff_t* tvb, packet_info* pinfo, proto_tree*
                 proto_tree_add_string(cmd_tree, hf_pulsar_subscription, tvb, cmdOffset, cmdSize,
                                       subscribe.subscription().c_str());
                 proto_tree_add_string(cmd_tree, hf_pulsar_subType, tvb, cmdOffset, cmdSize,
-                                      to_str(subscribe.subtype(), sub_type_names_vs));
+                                      to_str(subscribe.subtype(), sub_type_names_vs, pinfo->pool));
                 proto_tree_add_uint64(cmd_tree, hf_pulsar_consumer_id, tvb, cmdOffset, cmdSize,
                                       subscribe.consumer_id());
                 proto_tree_add_uint64(cmd_tree, hf_pulsar_request_id, tvb, cmdOffset, cmdSize,
@@ -645,7 +653,7 @@ static int dissect_pulsar_message(tvbuff_t* tvb, packet_info* pinfo, proto_tree*
                                       send.sequence_id());
 
                 // Decode message metadata
-                dissect_message_metadata(cmd_tree, tvb, offset, maxOffset);
+                dissect_message_metadata(cmd_tree, tvb, offset, maxOffset, pinfo->pool);
 
                 auto item = proto_tree_add_string(cmd_tree, hf_pulsar_producer_name, tvb, cmdOffset, cmdSize,
                                                   producerData.producerName.c_str());
@@ -718,7 +726,7 @@ static int dissect_pulsar_message(tvbuff_t* tvb, packet_info* pinfo, proto_tree*
                                       send_error.sequence_id());
 
                 auto item = proto_tree_add_string(cmd_tree, hf_pulsar_server_error, tvb, cmdOffset, cmdSize,
-                                                  to_str(send_error.error(), server_errors_vs));
+                                                  to_str(send_error.error(), server_errors_vs, pinfo->pool));
 
                 PROTO_ITEM_SET_GENERATED(item);
 
@@ -753,7 +761,7 @@ static int dissect_pulsar_message(tvbuff_t* tvb, packet_info* pinfo, proto_tree*
                 proto_tree_add_uint64(cmd_tree, hf_pulsar_consumer_id, tvb, cmdOffset, cmdSize,
                                       message.consumer_id());
 
-                dissect_message_metadata(cmd_tree, tvb, offset, maxOffset);
+                dissect_message_metadata(cmd_tree, tvb, offset, maxOffset, pinfo->pool);
 
                 auto item = proto_tree_add_string(cmd_tree, hf_pulsar_consumer_name, tvb, cmdOffset, cmdSize,
                                                   consumerData.consumerName.c_str());
@@ -785,7 +793,7 @@ static int dissect_pulsar_message(tvbuff_t* tvb, packet_info* pinfo, proto_tree*
                 proto_tree_add_uint64(cmd_tree, hf_pulsar_consumer_id, tvb, cmdOffset, cmdSize,
                                       ack.consumer_id());
                 proto_tree_add_string(cmd_tree, hf_pulsar_ack_type, tvb, cmdOffset, cmdSize,
-                                      to_str(ack.ack_type(), ack_type_vs));
+                                      to_str(ack.ack_type(), ack_type_vs, pinfo->pool));
 
                 auto item = proto_tree_add_string(cmd_tree, hf_pulsar_consumer_name, tvb, cmdOffset, cmdSize,
                                                   consumerData.consumerName.c_str());
@@ -833,8 +841,9 @@ static int dissect_pulsar_message(tvbuff_t* tvb, packet_info* pinfo, proto_tree*
             ConsumerData& consumerData = state->consumers[unsubscribe.consumer_id()];
 
             col_append_fstr(pinfo->cinfo, COL_INFO, " / %s / %s / %s / %s",
-                            to_str(consumerData.subType, sub_type_names_vs), consumerData.topic.c_str(),
-                            consumerData.subscriptionName.c_str(), consumerData.consumerName.c_str());
+                            to_str(consumerData.subType, sub_type_names_vs, pinfo->pool),
+                            consumerData.topic.c_str(), consumerData.subscriptionName.c_str(),
+                            consumerData.consumerName.c_str());
 
             if (tree) {
                 proto_tree_add_uint64(cmd_tree, hf_pulsar_consumer_id, tvb, cmdOffset, cmdSize,
@@ -848,7 +857,7 @@ static int dissect_pulsar_message(tvbuff_t* tvb, packet_info* pinfo, proto_tree*
                                              consumerData.subscriptionName.c_str());
                 PROTO_ITEM_IS_GENERATED(item);
                 proto_tree_add_string(cmd_tree, hf_pulsar_subType, tvb, cmdOffset, cmdSize,
-                                      to_str(consumerData.subType, sub_type_names_vs));
+                                      to_str(consumerData.subType, sub_type_names_vs, pinfo->pool));
                 PROTO_ITEM_IS_GENERATED(item);
 
                 proto_tree_add_string(cmd_tree, hf_pulsar_consumer_name, tvb, cmdOffset, cmdSize,
@@ -888,7 +897,7 @@ static int dissect_pulsar_message(tvbuff_t* tvb, packet_info* pinfo, proto_tree*
                 proto_tree_add_uint64(cmd_tree, hf_pulsar_request_id, tvb, cmdOffset, cmdSize,
                                       error.request_id());
                 proto_tree_add_string(cmd_tree, hf_pulsar_server_error, tvb, cmdOffset, cmdSize,
-                                      to_str(error.error(), server_errors_vs));
+                                      to_str(error.error(), server_errors_vs, pinfo->pool));
                 proto_tree_add_string(cmd_tree, hf_pulsar_error_message, tvb, cmdOffset, cmdSize,
                                       error.message().c_str());
 
@@ -935,8 +944,9 @@ static int dissect_pulsar_message(tvbuff_t* tvb, packet_info* pinfo, proto_tree*
             ConsumerData& consumerData = state->consumers[close_consumer.consumer_id()];
 
             col_append_fstr(pinfo->cinfo, COL_INFO, " / %s / %s / %s / %s",
-                            to_str(consumerData.subType, sub_type_names_vs), consumerData.topic.c_str(),
-                            consumerData.subscriptionName.c_str(), consumerData.consumerName.c_str());
+                            to_str(consumerData.subType, sub_type_names_vs, pinfo->pool),
+                            consumerData.topic.c_str(), consumerData.subscriptionName.c_str(),
+                            consumerData.consumerName.c_str());
 
             if (tree) {
                 proto_tree_add_uint64(cmd_tree, hf_pulsar_consumer_id, tvb, cmdOffset, cmdSize,
@@ -950,7 +960,7 @@ static int dissect_pulsar_message(tvbuff_t* tvb, packet_info* pinfo, proto_tree*
                                              consumerData.subscriptionName.c_str());
                 PROTO_ITEM_IS_GENERATED(item);
                 proto_tree_add_string(cmd_tree, hf_pulsar_subType, tvb, cmdOffset, cmdSize,
-                                      to_str(consumerData.subType, sub_type_names_vs));
+                                      to_str(consumerData.subType, sub_type_names_vs, pinfo->pool));
                 PROTO_ITEM_IS_GENERATED(item);
 
                 proto_tree_add_string(cmd_tree, hf_pulsar_consumer_name, tvb, cmdOffset, cmdSize,
