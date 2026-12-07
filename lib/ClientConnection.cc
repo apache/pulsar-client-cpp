@@ -104,9 +104,7 @@ static Result getResult(ServerError serverError, const std::string& message) {
             return ResultConsumerBusy;
 
         case ServiceNotReady:
-            return (message.find("the broker do not have test listener") == std::string::npos)
-                       ? ResultRetryable
-                       : ResultConnectError;
+            return adaptor::isMissingAdvertisedListener(message) ? ResultConnectError : ResultRetryable;
 
         case ProducerBlockedQuotaExceededError:
             return ResultProducerBlockedQuotaExceededError;
@@ -1722,12 +1720,11 @@ void ClientConnection::handleLookupTopicRespose(
         if (!lookupTopicResponse.has_response() ||
             (lookupTopicResponse.response() == proto::CommandLookupTopicResponse::Failed)) {
             if (lookupTopicResponse.has_error()) {
-                LOG_ERROR(cnxString() << "Failed lookup req_id: " << lookupTopicResponse.request_id()
-                                      << " error: " << lookupTopicResponse.error()
-                                      << " msg: " << lookupTopicResponse.message());
                 auto msg = lookupTopicResponse.message();
+                auto result = getResult(lookupTopicResponse.error(), msg);
+                LOG_ERROR(cnxString() << "Failed lookup req_id: " << lookupTopicResponse.request_id()
+                                      << " error: " << result << " msg: " << msg);
                 checkServerError(lookupTopicResponse.error(), msg);
-                auto result = getResult(lookupTopicResponse.error(), lookupTopicResponse.message());
                 request->fail(Error{result, std::move(msg)});
             } else {
                 LOG_ERROR(cnxString() << "Failed lookup req_id: " << lookupTopicResponse.request_id()
