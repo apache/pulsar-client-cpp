@@ -503,7 +503,7 @@ TEST(ClientTest, testCloseClient) {
     using namespace std::chrono;
     for (int i = 0; i < 1000; ++i) {
         Client client(lookupUrl);
-        client.createProducerAsync(topic, [](Result result, Producer producer) { producer.close(); });
+        client.createProducerAsync(topic, [](Result, const Producer &) {});
         // simulate different time interval before close
         auto t0 = steady_clock::now();
         while ((steady_clock::now() - t0) < microseconds(i)) {
