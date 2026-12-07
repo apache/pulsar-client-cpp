@@ -107,6 +107,7 @@ class PULSAR_PUBLIC Message {
      * Get key value message.
      *
      * @return key value message.
+     * @throws std::invalid_argument if the message does not contain a valid key/value pair.
      */
     KeyValue getKeyValueData() const;
 

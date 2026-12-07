@@ -500,7 +500,10 @@ void ProducerImpl::sendAsyncWithStatsUpdate(const Message& msg, SendCallback&& c
     }
 
     // Convert the payload before sending the message.
-    msg.impl_->convertKeyValueToPayload(conf_.getSchema());
+    if (!msg.impl_->convertKeyValueToPayload(conf_.getSchema())) {
+        callback(ResultInvalidMessage, {});
+        return;
+    }
     const auto& uncompressedPayload = msg.impl_->payload;
     const uint32_t uncompressedSize = uncompressedPayload.readableBytes();
     const auto result = canEnqueueRequest(uncompressedSize);

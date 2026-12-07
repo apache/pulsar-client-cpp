@@ -20,6 +20,7 @@
 #include <pulsar/Client.h>
 #include <pulsar/MessageBuilder.h>
 
+#include <stdexcept>
 #include <string>
 
 #include "PulsarFriend.h"
@@ -119,13 +120,13 @@ TEST(MessageTest, testMessageImplKeyValuePayloadCovert) {
         MessageImpl msgImpl;
         std::shared_ptr<KeyValueImpl> keyValuePtr = std::make_shared<KeyValueImpl>(keyContent, valueContent);
         msgImpl.keyValuePtr = keyValuePtr;
-        msgImpl.convertKeyValueToPayload(keyValueSchema);
+        ASSERT_TRUE(msgImpl.convertKeyValueToPayload(keyValueSchema));
         ASSERT_EQ(msgImpl.payload.readableBytes(), 30);
         ASSERT_EQ(msgImpl.getPartitionKey(), "");
 
         MessageImpl deMsgImpl;
         deMsgImpl.payload = msgImpl.payload;
-        deMsgImpl.convertPayloadToKeyValue(keyValueSchema);
+        ASSERT_TRUE(deMsgImpl.convertPayloadToKeyValue(keyValueSchema));
 
         ASSERT_EQ(deMsgImpl.keyValuePtr->getKey(), keyContent);
         ASSERT_EQ(deMsgImpl.keyValuePtr->getValueAsString(), valueContent);
@@ -137,17 +138,39 @@ TEST(MessageTest, testMessageImplKeyValuePayloadCovert) {
         MessageImpl msgImpl;
         std::shared_ptr<KeyValueImpl> keyValuePtr = std::make_shared<KeyValueImpl>(keyContent, valueContent);
         msgImpl.keyValuePtr = keyValuePtr;
-        msgImpl.convertKeyValueToPayload(keyValueSchema);
+        ASSERT_TRUE(msgImpl.convertKeyValueToPayload(keyValueSchema));
         ASSERT_EQ(msgImpl.payload.readableBytes(), 12);
         ASSERT_EQ(msgImpl.getPartitionKey(), keyContent);
 
         MessageImpl deMsgImpl;
         deMsgImpl.payload = msgImpl.payload;
-        deMsgImpl.convertPayloadToKeyValue(keyValueSchema);
+        ASSERT_TRUE(deMsgImpl.convertPayloadToKeyValue(keyValueSchema));
 
         ASSERT_EQ(deMsgImpl.keyValuePtr->getKey(), "");
         ASSERT_EQ(deMsgImpl.keyValuePtr->getValueAsString(), valueContent);
     }
+}
+
+TEST(MessageTest, testTruncatedInlineKeyValuePayload) {
+    const SchemaInfo schema(SchemaInfo{}, SchemaInfo{}, KeyValueEncodingType::INLINE);
+    const auto payload = KeyValueImpl("key1", "value").getContent(KeyValueEncodingType::INLINE);
+    auto message = MessageBuilder().build();
+    auto& impl = PulsarFriend::getMessageImpl(message);
+
+    for (uint32_t size = 0; size < payload.readableBytes(); ++size) {
+        impl.payload = payload.slice(0, size);
+        ASSERT_FALSE(impl.convertPayloadToKeyValue(schema)) << "Payload size: " << size;
+        EXPECT_THROW(message.getKeyValueData(), std::invalid_argument) << size;
+        EXPECT_FALSE(impl.convertKeyValueToPayload(schema)) << size;
+        EXPECT_EQ(std::string(payload.data(), size), message.getDataAsString()) << size;
+    }
+
+    impl.payload = payload;
+    ASSERT_TRUE(impl.convertPayloadToKeyValue(schema));
+    const auto pair = message.getKeyValueData();
+    EXPECT_EQ(pair.getKey(), "key1");
+    EXPECT_EQ(pair.getValueAsString(), "value");
+    EXPECT_TRUE(impl.convertKeyValueToPayload(schema));
 }
 
 TEST(MessageTest, testGetTopicNameOnProducerMessage) {

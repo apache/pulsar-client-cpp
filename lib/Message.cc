@@ -22,6 +22,7 @@
 #include <pulsar/defines.h>
 
 #include <iostream>
+#include <stdexcept>
 
 #include "Int64SerDes.h"
 #include "KeyValueImpl.h"
@@ -255,7 +256,12 @@ std::optional<const EncryptionContext*> Message::getEncryptionContext() const {
 
 bool Message::operator==(const Message& msg) const { return getMessageId() == msg.getMessageId(); }
 
-KeyValue Message::getKeyValueData() const { return KeyValue(impl_->keyValuePtr); }
+KeyValue Message::getKeyValueData() const {
+    if (!impl_ || !impl_->keyValuePtr) {
+        throw std::invalid_argument("Message does not contain a valid key/value pair");
+    }
+    return KeyValue(impl_->keyValuePtr);
+}
 
 PULSAR_PUBLIC std::ostream& operator<<(std::ostream& s, const Message::StringMap& map) {
     // Output at most 10 elements -- appropriate if used for logging.

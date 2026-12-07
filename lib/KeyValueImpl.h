@@ -30,8 +30,8 @@ namespace pulsar {
 
 class PULSAR_PUBLIC KeyValueImpl {
    public:
-    KeyValueImpl();
-    KeyValueImpl(const char* data, int length, KeyValueEncodingType keyValueEncodingType);
+    KeyValueImpl() = default;
+    static std::shared_ptr<KeyValueImpl> decode(SharedBuffer payload, KeyValueEncodingType encodingType);
     KeyValueImpl(std::string&& key, std::string&& value);
     std::string getKey() const;
     const void* getValue() const;

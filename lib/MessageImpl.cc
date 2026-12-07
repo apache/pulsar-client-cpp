@@ -103,26 +103,29 @@ void MessageImpl::setSchemaVersion(const std::string& schemaVersion) { schemaVer
 
 const std::string& MessageImpl::getSchemaVersion() const { return metadata.schema_version(); }
 
-void MessageImpl::convertKeyValueToPayload(const pulsar::SchemaInfo& schemaInfo) {
+bool MessageImpl::convertKeyValueToPayload(const pulsar::SchemaInfo& schemaInfo) {
     if (schemaInfo.getSchemaType() != KEY_VALUE) {
         // ignore not key_value schema.
-        return;
+        return true;
+    }
+    if (!keyValuePtr) {
+        return false;
     }
     KeyValueEncodingType keyValueEncodingType = getKeyValueEncodingType(schemaInfo);
     payload = keyValuePtr->getContent(keyValueEncodingType);
     if (keyValueEncodingType == KeyValueEncodingType::SEPARATED) {
         setPartitionKey(keyValuePtr->getKey());
     }
+    return true;
 }
 
-void MessageImpl::convertPayloadToKeyValue(const pulsar::SchemaInfo& schemaInfo) {
+bool MessageImpl::convertPayloadToKeyValue(const pulsar::SchemaInfo& schemaInfo) {
     if (schemaInfo.getSchemaType() != KEY_VALUE) {
         // ignore not key_value schema.
-        return;
+        return true;
     }
-    keyValuePtr =
-        std::make_shared<KeyValueImpl>(static_cast<const char*>(payload.data()), payload.readableBytes(),
-                                       getKeyValueEncodingType(schemaInfo));
+    keyValuePtr = KeyValueImpl::decode(payload, getKeyValueEncodingType(schemaInfo));
+    return keyValuePtr != nullptr;
 }
 
 KeyValueEncodingType MessageImpl::getKeyValueEncodingType(const SchemaInfo& schemaInfo) {

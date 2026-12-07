@@ -787,7 +787,7 @@ void ConsumerImpl::messageReceived(const ClientConnectionPtr& cnx, const proto::
         numOfMessageReceived = receiveIndividualMessagesFromBatch(cnx, m, ackSet, msg.redelivery_count());
     } else {
         // try convert key value data.
-        m.impl_->convertPayloadToKeyValue(config_.getSchema());
+        decodeKeyValue(m);
 
         const auto startMessageId = getStartMessageId();
         if (isPersistent_ && startMessageId && m.getMessageId().ledgerId() == startMessageId->ledgerId() &&
@@ -796,7 +796,8 @@ void ConsumerImpl::messageReceived(const ClientConnectionPtr& cnx, const proto::
                                 << startMessageId.value());
             return;
         }
-        if (redeliveryCount >= deadLetterPolicy_.getMaxRedeliverCount()) {
+        if (m.impl_->decodeResult == ResultOk &&
+            redeliveryCount >= deadLetterPolicy_.getMaxRedeliverCount()) {
             possibleSendToDeadLetterTopicMessages_.put(m.getMessageId(), std::vector<Message>{m});
             if (redeliveryCount > deadLetterPolicy_.getMaxRedeliverCount()) {
                 redeliverUnacknowledgedMessages({m.getMessageId()});
@@ -870,6 +871,22 @@ void ConsumerImpl::failPendingReceiveCallback() {
     lock.unlock();
 }
 
+void ConsumerImpl::decodeKeyValue(Message& msg) {
+    if (!msg.impl_->convertPayloadToKeyValue(config_.getSchema()) &&
+        !(msg.impl_->encryptionContext_ && msg.impl_->encryptionContext_->isDecryptionFailed())) {
+        msg.impl_->decodeResult = ResultInvalidMessage;
+        LOG_ERROR(getName() << "Invalid INLINE key/value lengths in message " << msg.getMessageId());
+    }
+}
+
+Result ConsumerImpl::beforeConsume(Message& msg) {
+    const auto result = msg.impl_->decodeResult;
+    if (result == ResultOk) {
+        msg = interceptors_->beforeConsume(Consumer(shared_from_this()), msg);
+    }
+    return result;
+}
+
 void ConsumerImpl::executeNotifyCallback(Message& msg) {
     Lock lock(pendingReceiveMutex_);
     // if asyncReceive is waiting then notify callback without adding to incomingMessages queue
@@ -910,23 +927,33 @@ void ConsumerImpl::notifyBatchPendingReceivedCallback(const BatchReceiveCallback
     auto messages = std::make_shared<MessagesImpl>(batchReceivePolicy_.getMaxNumMessages(),
                                                    batchReceivePolicy_.getMaxNumBytes());
     Message msg;
-    while (incomingMessages_.popIf(
-        msg, [&messages](const Message& peekMsg) { return messages->canAdd(peekMsg); })) {
+    Result result = ResultOk;
+    while (incomingMessages_.popIf(msg, [&messages](const Message& next) {
+        return messages->canAdd(next) && (messages->size() == 0 || next.impl_->decodeResult == ResultOk);
+    })) {
         messageProcessed(msg);
+        result = msg.impl_->decodeResult;
+        if (result != ResultOk) {
+            break;
+        }
         Message interceptMsg = interceptors_->beforeConsume(Consumer(shared_from_this()), msg);
         messages->add(interceptMsg);
     }
     auto self = get_shared_this_ptr();
     listenerExecutor_->postWork(
-        [callback, messages, self]() { callback(ResultOk, messages->getMessageList()); });
+        [callback, messages, self, result]() { callback(result, messages->getMessageList()); });
 }
 
 void ConsumerImpl::notifyPendingReceivedCallback(Result result, Message& msg,
                                                  const ReceiveCallback& callback) {
-    if (result == ResultOk && config_.getReceiverQueueSize() != 0) {
-        messageProcessed(msg);
-        msg = interceptors_->beforeConsume(Consumer(shared_from_this()), msg);
-        unAckedMessageTrackerPtr_->add(msg.getMessageId());
+    if (result == ResultOk) {
+        if (config_.getReceiverQueueSize() != 0) {
+            messageProcessed(msg);
+            result = beforeConsume(msg);
+            unAckedMessageTrackerPtr_->add(msg.getMessageId());
+        } else {
+            result = msg.impl_->decodeResult;
+        }
     }
     callback(result, msg);
 }
@@ -949,13 +976,14 @@ uint32_t ConsumerImpl::receiveIndividualMessagesFromBatch(const ClientConnection
         Message msg = Commands::deSerializeSingleMessageInBatch(batchedMessage, i, batchSize, acker);
         msg.impl_->setRedeliveryCount(redeliveryCount);
         msg.impl_->setTopicName(batchedMessage.impl_->topicName_);
-        msg.impl_->convertPayloadToKeyValue(config_.getSchema());
+        decodeKeyValue(msg);
         if (msg.impl_->brokerEntryMetadata.has_index()) {
             msg.impl_->brokerEntryMetadata.set_index(msg.impl_->brokerEntryMetadata.index() - batchSize + i +
                                                      1);
         }
 
-        if (redeliveryCount >= deadLetterPolicy_.getMaxRedeliverCount()) {
+        if (msg.impl_->decodeResult == ResultOk &&
+            redeliveryCount >= deadLetterPolicy_.getMaxRedeliverCount()) {
             possibleToDeadLetter.emplace_back(msg);
             if (redeliveryCount > deadLetterPolicy_.getMaxRedeliverCount()) {
                 skippedMessages++;
@@ -1109,11 +1137,13 @@ void ConsumerImpl::internalListener() {
     }
     trackMessage(msg.getMessageId());
     try {
-        consumerStatsBasePtr_->receivedMessage(msg, ResultOk);
+        consumerStatsBasePtr_->receivedMessage(msg, msg.impl_->decodeResult);
         setLastDequedMessageId(msg.getMessageId());
         Consumer consumer{get_shared_this_ptr()};
-        Message interceptMsg = interceptors_->beforeConsume(Consumer(shared_from_this()), msg);
-        messageListener_(consumer, interceptMsg);
+        Message interceptMsg = msg;
+        if (beforeConsume(interceptMsg) == ResultOk || hasParent_) {
+            messageListener_(consumer, interceptMsg);
+        }
     } catch (const std::exception& e) {
         LOG_ERROR(getName() << "Exception thrown from listener" << e.what());
     }
@@ -1165,8 +1195,7 @@ Result ConsumerImpl::fetchSingleMessageFromBroker(Message& msg) {
                 // Can't use break here else it may trigger a race with connection opened.
 
                 localLock.unlock();
-                msg = interceptors_->beforeConsume(Consumer(shared_from_this()), msg);
-                return ResultOk;
+                return beforeConsume(msg);
             }
         }
     }
@@ -1210,8 +1239,8 @@ void ConsumerImpl::receiveAsync(const ReceiveCallback& callback) {
             mutexlock.unlock();
         }
         messageProcessed(msg);
-        msg = interceptors_->beforeConsume(Consumer(shared_from_this()), msg);
-        callback(ResultOk, msg);
+        const auto result = beforeConsume(msg);
+        callback(result, msg);
     } else if (hasReachedEndOfTopic_) {
         // Terminated topic with nothing left buffered: fail the receive rather than parking it
         // forever waiting for a message that will never arrive.
@@ -1260,8 +1289,7 @@ Result ConsumerImpl::receiveHelper(Message& msg) {
     }
 
     messageProcessed(msg);
-    msg = interceptors_->beforeConsume(Consumer(shared_from_this()), msg);
-    return ResultOk;
+    return beforeConsume(msg);
 }
 
 Result ConsumerImpl::receive(Message& msg, int timeout) {
@@ -1291,8 +1319,7 @@ Result ConsumerImpl::receiveHelper(Message& msg, int timeout) {
 
     if (incomingMessages_.pop(msg, std::chrono::milliseconds(timeout))) {
         messageProcessed(msg);
-        msg = interceptors_->beforeConsume(Consumer(shared_from_this()), msg);
-        return ResultOk;
+        return beforeConsume(msg);
     } else {
         if (state_ != Ready) {
             return ResultAlreadyClosed;

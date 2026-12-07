@@ -94,6 +94,7 @@ class PULSAR_PUBLIC Consumer {
      * @param msg a non-const reference where the received message will be copied
      * @return ResultOk when a message is received
      * @return ResultInvalidConfiguration if a message listener had been set in the configuration
+     * @return ResultInvalidMessage if the INLINE key/value payload has invalid field lengths
      */
     Result receive(Message& msg);
 
@@ -112,6 +113,7 @@ class PULSAR_PUBLIC Consumer {
      * @return ResultOk if a message was received
      * @return ResultTimeout if the receive timeout was triggered
      * @return ResultInvalidConfiguration if a message listener had been set in the configuration
+     * @return ResultInvalidMessage if the INLINE key/value payload has invalid field lengths
      */
     Result receive(Message& msg, int timeoutMs);
 
@@ -153,6 +155,7 @@ class PULSAR_PUBLIC Consumer {
      * @param msgs a non-const reference where the received messages will be copied
      * @return ResultOk when a message is received
      * @return ResultInvalidConfiguration if a message listener had been set in the configuration
+     * @return ResultInvalidMessage with an empty batch if the next INLINE key/value payload is malformed
      */
     Result batchReceive(Messages& msgs);
 

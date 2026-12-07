@@ -19,6 +19,12 @@
 #include <gtest/gtest.h>
 #include <pulsar/Client.h>
 
+#include <chrono>
+#include <utility>
+#include <vector>
+
+#include "PulsarFriend.h"
+#include "WaitUtils.h"
 #include "lib/LogUtils.h"
 
 using namespace pulsar;
@@ -52,8 +58,10 @@ class KeyValueSchemaTest : public ::testing::TestWithParam<int> {
         return SchemaInfo(keySchema, valueSchema, getEncodingType());
     }
 
-   private:
+   protected:
     Client client{lookupUrl};
+
+   private:
     std::string jsonSchema =
         R"({"type":"record","name":"cpx","fields":[{"name":"re","type":"double"},{"name":"im","type":"double"}]})";
 };
@@ -87,6 +95,74 @@ TEST_P(KeyValueSchemaTest, testKeyValueSchema) {
         ASSERT_EQ(keyValueData.getKey(), "");
     }
     ASSERT_EQ(keyValueData.getValueAsString(), valueData);
+}
+
+TEST_F(KeyValueSchemaTest, testReceiveMixedKeyValueEncodings) {
+    const std::string topicName = "testReceiveMixedKeyValueEncodings-" +
+                                  std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    const SchemaInfo inlineSchema(SchemaInfo{}, SchemaInfo{}, KeyValueEncodingType::INLINE);
+    const SchemaInfo separatedSchema(SchemaInfo{}, SchemaInfo{}, KeyValueEncodingType::SEPARATED);
+    ProducerConfiguration inlineProducerConf;
+    inlineProducerConf.setSchema(inlineSchema).setBatchingEnabled(false);
+    Producer inlineProducer;
+    ASSERT_EQ(ResultOk, client.createProducer(topicName, inlineProducerConf, inlineProducer));
+    ProducerConfiguration separatedProducerConf;
+    separatedProducerConf.setSchema(separatedSchema).setBatchingEnabled(false);
+    Producer separatedProducer;
+    ASSERT_EQ(ResultOk, client.createProducer(topicName, separatedProducerConf, separatedProducer));
+
+    ConsumerConfiguration conf;
+    conf.setSchema(inlineSchema);
+    conf.setBatchReceivePolicy(BatchReceivePolicy(3, -1, 100));
+    Consumer singleConsumer;
+    ASSERT_EQ(ResultOk, client.subscribe(topicName, "sub-single", conf, singleConsumer));
+    Consumer batchConsumer;
+    ASSERT_EQ(ResultOk, client.subscribe(topicName, "sub-batch", conf, batchConsumer));
+
+    const std::vector<std::pair<KeyValueEncodingType, const char*>> inputs{
+        {KeyValueEncodingType::INLINE, "A"},
+        {KeyValueEncodingType::SEPARATED, "B"},
+        {KeyValueEncodingType::INLINE, "C"}};
+    std::vector<MessageId> messageIds;
+    for (const auto& [encoding, key] : inputs) {
+        auto msg = MessageBuilder().setContent(KeyValue(key, "v")).build();
+        auto& producer = encoding == KeyValueEncodingType::INLINE ? inlineProducer : separatedProducer;
+        ASSERT_EQ(ResultOk, producer.send(msg));
+        messageIds.push_back(msg.getMessageId());
+    }
+
+    // Prefetch all messages so batchReceive must stop at the invalid message in the queue.
+    const auto batchImpl = PulsarFriend::getConsumerImplPtr(batchConsumer);
+    ASSERT_TRUE(waitUntil(std::chrono::seconds(5),
+                          [&] { return batchImpl->getNumOfPrefetchedMessages() == inputs.size(); }));
+
+    // 1. Subscribe two INLINE consumers to the same topic on separate subscriptions.
+    // 2. Publish three messages in order: A (INLINE), B (SEPARATED), C (INLINE).
+    // 3. Verify that receive() and batchReceive() both deliver A, report ResultInvalidMessage
+    //    for B, and then deliver C. The batch for B must be empty.
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        SCOPED_TRACE(i);
+        Message single;
+        Messages batch;
+        const auto expected = i == 1 ? ResultInvalidMessage : ResultOk;
+        ASSERT_EQ(expected, singleConsumer.receive(single, 1000));
+        EXPECT_EQ(messageIds[i], single.getMessageId());
+        ASSERT_EQ(expected, batchConsumer.batchReceive(batch));
+        if (expected == ResultInvalidMessage) {
+            EXPECT_TRUE(batch.empty());
+            continue;
+        }
+        ASSERT_EQ(1u, batch.size());
+        EXPECT_EQ(single.getMessageId(), batch.front().getMessageId());
+        for (const auto& msg : {single, batch.front()}) {
+            EXPECT_EQ(inputs[i].second, msg.getKeyValueData().getKey());
+            EXPECT_EQ("v", msg.getKeyValueData().getValueAsString());
+        }
+    }
+    for (auto* consumer : {&singleConsumer, &batchConsumer}) {
+        EXPECT_TRUE(PulsarFriend::getConsumerStatsPtr(*consumer)->getTotalAckedMsgMap().empty());
+        EXPECT_EQ(ResultOk, consumer->close());
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(Pulsar, KeyValueSchemaTest,
