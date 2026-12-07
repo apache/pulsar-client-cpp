@@ -440,7 +440,7 @@ TEST(ClientTest, testWrongListener) {
         "http://localhost:8080/admin/v2/persistent/public/default/" + topic + "/partitions", "3");
     LOG_INFO("create " << topic << ": " << httpCode);
 
-    Client client(lookupUrl, ClientConfiguration().setListenerName("test"));
+    Client client(lookupUrl, ClientConfiguration().setListenerName("missing-listener"));
     Producer producer;
     ASSERT_EQ(ResultConnectError, client.createProducer(topic, producer));
     ASSERT_EQ(ResultProducerNotInitialized, producer.close());
@@ -449,7 +449,7 @@ TEST(ClientTest, testWrongListener) {
 
     // The connection will be closed when the consumer failed, we must recreate the Client. Otherwise, the
     // creation of Consumer or Reader could fail with ResultConnectError.
-    client = Client(lookupUrl, ClientConfiguration().setListenerName("test"));
+    client = Client(lookupUrl, ClientConfiguration().setListenerName("missing-listener"));
     Consumer consumer;
     ASSERT_EQ(ResultConnectError, client.subscribe(topic, "sub", consumer));
     ASSERT_EQ(ResultConsumerNotInitialized, consumer.close());
@@ -457,7 +457,7 @@ TEST(ClientTest, testWrongListener) {
     ASSERT_EQ(PulsarFriend::getConsumers(client).size(), 0);
     ASSERT_EQ(ResultOk, client.close());
 
-    client = Client(lookupUrl, ClientConfiguration().setListenerName("test"));
+    client = Client(lookupUrl, ClientConfiguration().setListenerName("missing-listener"));
 
     Consumer multiTopicsConsumer;
     ASSERT_EQ(ResultConnectError,
@@ -468,7 +468,7 @@ TEST(ClientTest, testWrongListener) {
     ASSERT_EQ(ResultOk, client.close());
 
     // Currently Reader can only read a non-partitioned topic in C++ client
-    client = Client(lookupUrl, ClientConfiguration().setListenerName("test"));
+    client = Client(lookupUrl, ClientConfiguration().setListenerName("missing-listener"));
 
     // Currently Reader can only read a non-partitioned topic in C++ client
     Reader reader;
@@ -503,7 +503,7 @@ TEST(ClientTest, testCloseClient) {
     using namespace std::chrono;
     for (int i = 0; i < 1000; ++i) {
         Client client(lookupUrl);
-        client.createProducerAsync(topic, [](Result result, Producer producer) { producer.close(); });
+        client.createProducerAsync(topic, [](Result, const Producer &) {});
         // simulate different time interval before close
         auto t0 = steady_clock::now();
         while ((steady_clock::now() - t0) < microseconds(i)) {

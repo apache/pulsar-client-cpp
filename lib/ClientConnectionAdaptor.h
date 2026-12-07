@@ -21,12 +21,30 @@
 
 #include <pulsar/Result.h>
 
+#include <string>
+
+#ifdef PULSAR_USE_BOOST_REGEX
+#include <boost/regex.hpp>
+#define PULSAR_REGEX_NAMESPACE boost
+#else
+#include <regex>
+#define PULSAR_REGEX_NAMESPACE std
+#endif
+
 #include "ProtoApiEnums.h"
 #include "PulsarApi.pb.h"
 
 namespace pulsar {
 
 namespace adaptor {
+
+// Pulsar 4.x and 5.x both return ServiceNotReady for a missing listener, with different messages.
+inline bool isMissingAdvertisedListener(const std::string& message) {
+    static const PULSAR_REGEX_NAMESPACE::regex pattern(
+        R"(the broker do not have [\s\S]+ listener|)"
+        R"(The broker '[^']+' does not have '[\s\S]+' listener configured\.)");
+    return PULSAR_REGEX_NAMESPACE::regex_match(message, pattern);
+}
 
 template <typename Connection>
 inline void checkServerError(Connection& connection, ServerError error, const std::string& message) {
@@ -37,14 +55,13 @@ inline void checkServerError(Connection& connection, ServerError error, const st
             //   "Namespace bundle ... is being unloaded"
             //   "KeeperException$..."
             //   "Failed to acquire ownership for namespace bundle ..."
-            //   "the broker do not have test listener"
             // Before https://github.com/apache/pulsar/pull/21211, the error of the 1st and 2nd messages
             // is ServiceNotReady. Before https://github.com/apache/pulsar/pull/21993, the error of the 3rd
             // message is ServiceNotReady.
             if (message.find("Failed to acquire ownership") == std::string::npos &&
                 message.find("KeeperException") == std::string::npos &&
                 message.find("is being unloaded") == std::string::npos &&
-                message.find("the broker do not have test listener") == std::string::npos) {
+                !isMissingAdvertisedListener(message)) {
                 connection.close(Error{ResultDisconnected, message});
             }
             break;
