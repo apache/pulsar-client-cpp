@@ -83,6 +83,12 @@ class MockTlsServer {
 #endif
     }
 
+    // Restrict the TLS 1.3 key-exchange groups the server accepts, e.g. "X25519MLKEM768".
+    void setGroups(const char* groups) {
+        ASSERT_EQ(1, SSL_CTX_set1_groups_list(ctx_.native_handle(), groups))
+            << "unsupported groups: " << groups;
+    }
+
     bool acceptAndHandshake() {
         auto socket = std::make_shared<ASIO::ip::tcp::socket>(io_context_);
         acceptor_.accept(*socket);
@@ -176,4 +182,50 @@ TEST(TlsNegotiationTest, testTls13) {
 
     serverThread.join();
     client.close();
+}
+
+// Connects a client with the default TLS configuration to a TLS 1.3 server that only accepts `groups` and
+// returns whether the server completed the handshake.
+static bool handshakeSucceedsWithServerGroups(const char* groups) {
+    MockTlsServer server;
+    server.setTls13Only();
+    server.setGroups(groups);
+    int port = server.getPort();
+
+    std::promise<bool> handshakePromise;
+    auto handshakeFuture = handshakePromise.get_future();
+    std::thread serverThread(
+        [&server, &handshakePromise]() { handshakePromise.set_value(server.acceptAndHandshake()); });
+
+    ClientConfiguration config;
+    config.setTlsTrustCertsFilePath(caPath);
+    config.setTlsAllowInsecureConnection(true);
+    config.setValidateHostName(false);
+
+    Client client("pulsar+ssl://localhost:" + std::to_string(port), config);
+    client.createProducerAsync("topic", [](auto, const auto&) {});
+
+    bool succeeded = handshakeFuture.get();
+    serverThread.join();
+    client.close();
+    return succeeded;
+}
+
+// X25519MLKEM768 is the hybrid post-quantum key exchange (RFC 10024). OpenSSL supports it from 3.5, and the
+// client offers it by default, so a server that only accepts it must be reachable without any configuration.
+TEST(TlsNegotiationTest, testPostQuantumHybridKeyExchange) {
+#if !defined(TLS1_3_VERSION) || OPENSSL_VERSION_NUMBER < 0x30500000L
+    GTEST_SKIP() << "The linked OpenSSL does not support X25519MLKEM768";
+#else
+    ASSERT_TRUE(handshakeSucceedsWithServerGroups("X25519MLKEM768"));
+#endif
+}
+
+// A server without the hybrid group must stay reachable: the client falls back to a classical group.
+TEST(TlsNegotiationTest, testKeyExchangeFallsBackToClassicalGroup) {
+#if !defined(TLS1_3_VERSION)
+    GTEST_SKIP() << "TLS 1.3 is not supported";
+#else
+    ASSERT_TRUE(handshakeSucceedsWithServerGroups("X25519"));
+#endif
 }
