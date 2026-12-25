@@ -2096,10 +2096,17 @@ void ConsumerImpl::processPossibleToDLQ(const MessageId& messageId, const Proces
     }
 
     // Initialize deadLetterProducer_
-    if (!deadLetterProducer_) {
+    std::shared_ptr<Promise<Result, Producer>> dlqProducerPromise;
+    {
         std::lock_guard<std::mutex> createLock(createProducerLock_);
         if (!deadLetterProducer_) {
-            deadLetterProducer_ = std::make_shared<Promise<Result, Producer>>();
+            ClientImplPtr client = client_.lock();
+            if (!client) {
+                LOG_WARN(getName() << "Client is destroyed and cannot create dead letter producer.");
+                return;
+            }
+            dlqProducerPromise = std::make_shared<Promise<Result, Producer>>();
+            deadLetterProducer_ = dlqProducerPromise;
             ProducerConfiguration producerConfiguration;
             producerConfiguration.setSchema(config_.getSchema());
             producerConfiguration.setBlockIfQueueFull(false);
@@ -2107,30 +2114,30 @@ void ConsumerImpl::processPossibleToDLQ(const MessageId& messageId, const Proces
             producerConfiguration.setChunkingEnabled(true);
             producerConfiguration.impl_->initialSubscriptionName =
                 deadLetterPolicy_.getInitialSubscriptionName();
-            ClientImplPtr client = client_.lock();
-            if (client) {
-                auto self = get_shared_this_ptr();
-                client->createProducerAsync(
-                    deadLetterPolicy_.getDeadLetterTopic(), producerConfiguration, [self](const auto& v) {
-                        if (const auto* producer = std::get_if<Producer>(&v)) {
-                            self->deadLetterProducer_->setValue(*producer);
-                        } else {
-                            LOG_ERROR("Dead letter producer create exception with topic: "
-                                      << self->deadLetterPolicy_.getDeadLetterTopic()
-                                      << " ex: " << std::get<Error>(v).result);
+            auto self = get_shared_this_ptr();
+            client->createProducerAsync(
+                deadLetterPolicy_.getDeadLetterTopic(), producerConfiguration,
+                [self, dlqProducerPromise](const auto& v) {
+                    if (const auto* producer = std::get_if<Producer>(&v)) {
+                        dlqProducerPromise->setValue(*producer);
+                    } else {
+                        LOG_ERROR("Dead letter producer create exception with topic: "
+                                  << self->deadLetterPolicy_.getDeadLetterTopic()
+                                  << " ex: " << std::get<Error>(v).result);
+                        std::lock_guard<std::mutex> resetLock(self->createProducerLock_);
+                        if (self->deadLetterProducer_ == dlqProducerPromise) {
                             self->deadLetterProducer_.reset();
                         }
-                    });
-            } else {
-                LOG_WARN(getName() << "Client is destroyed and cannot create dead letter producer.");
-                return;
-            }
+                    }
+                });
+        } else {
+            dlqProducerPromise = deadLetterProducer_;
         }
     }
 
     for (const auto& message : messages.value()) {
         auto weakSelf = weak_from_this();
-        deadLetterProducer_->getFuture().addListener([this, weakSelf, message, messageId, cb](
+        dlqProducerPromise->getFuture().addListener([this, weakSelf, message, messageId, cb](
                                                          Result res, Producer producer) {
             auto self = weakSelf.lock();
             if (!self) {
