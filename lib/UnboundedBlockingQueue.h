@@ -41,18 +41,14 @@ class UnboundedBlockingQueue {
 
     void push(const T& value) {
         Lock lock(mutex_);
-        // If the queue is full, wait for space to be available
-        bool wasEmpty = queue_.empty();
         if (queue_.full()) {
             queue_.set_capacity(queue_.size() * 2);
         }
         queue_.push_back(value);
         lock.unlock();
 
-        if (wasEmpty) {
-            // Notify that an element is pushed
-            queueEmptyCondition_.notify_one();
-        }
+        // Notify on every push, since several threads might be waiting in pop()
+        queueEmptyCondition_.notify_one();
     }
 
     bool pop(T& value) {
