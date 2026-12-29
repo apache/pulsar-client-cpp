@@ -20,6 +20,7 @@
 
 #include <future>
 #include <thread>
+#include <vector>
 
 #include "lib/Latch.h"
 #include "lib/UnboundedBlockingQueue.h"
@@ -171,6 +172,36 @@ TEST(UnboundedBlockingQueueTest, testTimeout) {
     bool popReturn = queue.pop(value, std::chrono::seconds(1));
     std::this_thread::sleep_for(std::chrono::seconds(2));
     ASSERT_FALSE(popReturn);
+}
+
+TEST(UnboundedBlockingQueueTest, testPushWakesAllWaitingConsumers) {
+    constexpr int numConsumers = 4;
+    UnboundedBlockingQueue<int> queue(10);
+    pulsar::Latch latch(numConsumers);
+
+    std::vector<std::thread> consumers;
+    consumers.reserve(numConsumers);
+    for (int i = 0; i < numConsumers; i++) {
+        consumers.emplace_back([&]() {
+            int v;
+            if (queue.pop(v)) {
+                latch.countdown();
+            }
+        });
+    }
+
+    // Sleep to allow for all consumers to call pop and be blocked there
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+
+    for (int i = 0; i < numConsumers; i++) {
+        queue.push(i);
+    }
+    EXPECT_TRUE(latch.wait(std::chrono::seconds(5)));
+
+    queue.close();
+    for (auto& consumer : consumers) {
+        consumer.join();
+    }
 }
 
 TEST(UnboundedBlockingQueueTest, testCloseInterruptOnEmpty) {
